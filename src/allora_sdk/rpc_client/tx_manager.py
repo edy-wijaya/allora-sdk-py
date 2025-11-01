@@ -19,13 +19,26 @@ from allora_sdk.rpc_client.config import AlloraNetworkConfig
 from allora_sdk.protos.cosmos.auth.v1beta1 import QueryAccountInfoRequest, QueryAccountRequest
 from allora_sdk.protos.cosmos.bank.v1beta1 import QueryBalanceRequest
 from allora_sdk.protos.cosmos.base.abci.v1beta1 import TxResponse
-from allora_sdk.protos.cosmos.tx.v1beta1 import BroadcastMode, BroadcastTxRequest, GetTxRequest
+from allora_sdk.protos.cosmos.tx.v1beta1 import BroadcastMode, BroadcastTxRequest, GetTxRequest, SimulateRequest
 from allora_sdk.rest.cosmos_auth_v1beta1_rest_client import CosmosAuthV1Beta1QueryLike
 from allora_sdk.rest.cosmos_bank_v1beta1_rest_client import CosmosBankV1Beta1QueryLike
 from allora_sdk.rest.cosmos_tx_v1beta1_rest_client import CosmosTxV1Beta1ServiceLike
 
 
 logger = logging.getLogger("allora_sdk")
+
+
+def _encode_varint(value: int) -> bytes:
+    """Encode an integer as a protobuf varint."""
+    if value == 0:
+        return b'\x00'
+    result = bytearray()
+    while value > 0x7f:
+        result.append((value & 0x7f) | 0x80)
+        value >>= 7
+    result.append(value & 0x7f)
+    return bytes(result)
+
 
 class PendingTx:
     def __init__(
@@ -379,11 +392,112 @@ class TxManager:
             )
 
     async def _estimate_gas(self, type_url: str) -> int:
-        # TODO
+        # TODO: Use simulation for better gas estimation
         base_gas = self._default_gas_limits.get(type_url, 200000)
 
         # Add 20% safety margin
         return int(base_gas * 1.2)
+
+    async def simulate_transaction(
+        self,
+        type_url: str,
+        msgs: list[Any],
+        memo: str = "",
+    ) -> int:
+        """
+        Simulate a transaction to estimate gas usage.
+        
+        This creates a transaction with the user's actual wallet but doesn't sign or broadcast it.
+        The simulation happens server-side with empty signatures.
+        
+        Args:
+            type_url: The message type URL (e.g., "/cosmos.bank.v1beta1.MsgSend")
+            msgs: List of protobuf messages to include in the transaction
+            memo: Optional transaction memo
+            
+        Returns:
+            Estimated gas units required for the transaction (with 20% safety margin)
+            
+        Raises:
+            Exception: If simulation fails or account info cannot be retrieved
+        """
+        if self.wallet is None:
+            raise Exception('No wallet configured. Initialize client with private key or mnemonic.')
+        
+        logger.debug(f"Simulating transaction for {type_url}")
+        
+        # Get account info for sequence number
+        resp = self.auth_client.account_info(QueryAccountInfoRequest(address=str(self.wallet.address())))
+        if resp.info is None:
+            raise Exception('account_info query response is none')
+        info = resp.info
+        
+        # Create message wrappers using cosmpy
+        any_messages = [self._create_any_message(msg, type_url) for msg in msgs]
+        
+        # Build transaction using cosmpy (much simpler!)
+        tx = Transaction()
+        for msg in any_messages:
+            tx.add_message(msg)
+        
+        # Seal with actual wallet pubkey and sequence, but we won't sign it
+        dummy_gas_limit = 200000
+        dummy_fee = Coin(amount=1, denom=self.config.fee_denom)
+        
+        tx.seal(
+            signing_cfgs=[SigningCfg.direct(self.wallet.public_key(), sequence_num=info.sequence)],
+            fee=TxFee(amount=[dummy_fee], gas_limit=dummy_gas_limit),
+        )
+        
+        # Complete the transaction (prepares it for signing, but we won't sign)
+        # This populates tx.tx with the transaction data
+        tx.complete()
+        
+        # Get the transaction bytes WITHOUT signing
+        # The simulation endpoint accepts unsigned transactions
+        assert tx.tx is not None
+        from cosmpy.protos.cosmos.tx.v1beta1.tx_pb2 import TxRaw as CosmpyTxRaw
+        from typing import cast
+        from google.protobuf.message import Message
+        
+        # Build TxRaw with empty signature for simulation
+        tx_raw = CosmpyTxRaw(
+            body_bytes=cast(Message, tx.tx.body).SerializeToString(),
+            auth_info_bytes=cast(Message, tx.tx.auth_info).SerializeToString(),
+            signatures=[b''],  # Empty signature - simulation doesn't validate it
+        )
+        
+        tx_bytes = tx_raw.SerializeToString()
+        
+        # Create and send simulation request
+        sim_request = SimulateRequest(tx_bytes=tx_bytes)
+        
+        try:
+            sim_response = self.tx_client.simulate(sim_request)
+            
+            if sim_response is None or sim_response.gas_info is None:
+                raise Exception('Simulation response is None or missing gas_info')
+            
+            gas_used = int(sim_response.gas_info.gas_used)
+            logger.debug(f"Simulation successful: estimated gas = {gas_used}")
+            
+            # Add a 50% safety margin to the estimate
+            return int(gas_used * 1.5)
+            
+        except grpc.RpcError as e:
+            error_details = e.details() if hasattr(e, 'details') else str(e)
+            logger.error(f"Simulation failed: {error_details}")
+            
+            # Check for common errors
+            error_str = str(error_details).lower() if error_details else ""
+            if "account sequence mismatch" in error_str:
+                raise AccountSequenceMismatchError(f"Sequence mismatch during simulation: {error_details}")
+            
+            raise Exception(f"Transaction simulation failed: {error_details}")
+        except Exception as e:
+            logger.error(f"Simulation error: {e}")
+            raise
+
 
 
     async def _calculate_optimal_fee(self, gas_limit: int, fee_multiplier: float) -> Coin:

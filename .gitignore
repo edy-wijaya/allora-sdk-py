@@ -22,3 +22,9 @@ mnemonic*
 src/allora_sdk/test.py
 src/allora_sdk/test_many.py
 
+
+.env
+!.env.example
+
+# Airdrop exports
+exports/

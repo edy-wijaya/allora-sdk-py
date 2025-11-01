@@ -37,6 +37,9 @@ dependencies = [
     "requests",
     "dill",
     "matplotlib",
+    "python-dotenv",
+    "psycopg2-binary",
+    "boto3",
 ]
 
 [project.optional-dependencies]

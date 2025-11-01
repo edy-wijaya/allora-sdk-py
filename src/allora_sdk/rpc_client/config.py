@@ -5,6 +5,21 @@ from cosmpy.aerial.config import NetworkConfig
 from cosmpy.aerial.wallet import LocalWallet
 
 
+# ALLO token decimals: 1 ALLO = 10^18 uallo
+ALLO_DECIMALS = 18
+ALLO_TO_UALLO = 10 ** ALLO_DECIMALS  # 1_000_000_000_000_000_000
+
+
+def allo_to_uallo(allo: float) -> str:
+    """Convert ALLO to uallo (smallest unit)."""
+    return str(int(allo * ALLO_TO_UALLO))
+
+
+def uallo_to_allo(uallo: int | str) -> float:
+    """Convert uallo to ALLO."""
+    return int(uallo) / ALLO_TO_UALLO
+
+
 @dataclass
 class AlloraWalletConfig:
     """
@@ -62,7 +77,7 @@ class AlloraNetworkConfig:
             websocket_url="wss://allora-rpc.testnet.allora.network/websocket",
             faucet_url="https://faucet.testnet.allora.network",
             fee_denom="uallo",
-            fee_minimum_gas_price=10.0,
+            fee_minimum_gas_price=20.0,  # Average gas price for testnet
         )
 
     @classmethod
@@ -72,7 +87,7 @@ class AlloraNetworkConfig:
             url="grpc+https://allora-grpc.mainnet.allora.network:443",
             websocket_url="wss://allora-rpc.mainnet.allora.network/websocket",
             fee_denom="uallo",
-            fee_minimum_gas_price=10.0,
+            fee_minimum_gas_price=1000000000.0,  # Average gas price for mainnet (1 GALLO)
         )
 
     @classmethod
